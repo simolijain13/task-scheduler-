@@ -98,3 +98,36 @@ export function createId(prefix: string): string {
   }
   return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
 }
+
+
+const NOTIF_SETTINGS_KEY = 'fieldflow_notif_settings_v1';
+
+export const DEFAULT_NOTIFICATION_SETTINGS: import('../types').NotificationSettings = {
+  enabled: true,
+  dailyDigestEnabled: true,
+  dailyDigestTime: '09:00',
+};
+
+export function loadNotificationSettings(): import('../types').NotificationSettings {
+  try {
+    const raw = localStorage.getItem(NOTIF_SETTINGS_KEY);
+    if (!raw) return DEFAULT_NOTIFICATION_SETTINGS;
+    const parsed = JSON.parse(raw);
+    return {
+      ...DEFAULT_NOTIFICATION_SETTINGS,
+      ...(parsed && typeof parsed === 'object' ? parsed : {}),
+    };
+  } catch {
+    return DEFAULT_NOTIFICATION_SETTINGS;
+  }
+}
+
+export function saveNotificationSettings(
+  settings: import('../types').NotificationSettings
+): void {
+  try {
+    localStorage.setItem(NOTIF_SETTINGS_KEY, JSON.stringify(settings));
+  } catch {
+    // ignore
+  }
+}

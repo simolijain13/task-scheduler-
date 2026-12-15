@@ -1,37 +1,66 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  BellRing,
   Briefcase,
   ClipboardList,
   Download,
   FolderPlus,
   Moon,
   Plus,
+  Smartphone,
   Sun,
   Trash2,
   Upload,
   UserPlus,
   Users,
+  X,
 } from 'lucide-react';
 import { FilterBar } from './components/FilterBar';
 import { NewJobModal } from './components/NewJobModal';
 import { PeopleManagerModal } from './components/PeopleManagerModal';
 import { ReminderPreviewModal } from './components/ReminderPreviewModal';
+import { RemindersCenterModal } from './components/RemindersCenterModal';
 import { TaskModal } from './components/TaskModal';
 import { TaskTable } from './components/TaskTable';
 import { TimelineView } from './components/TimelineView';
-import { FilterState, Job, Person, TaskItem, TaskStatus, ThemeMode, ViewMode } from './types';
+import {
+  FilterState,
+  InAppAlert,
+  Job,
+  NotificationSettings,
+  Person,
+  TaskItem,
+  TaskStatus,
+  ThemeMode,
+  ViewMode,
+} from './types';
 import { isTaskOverdue, matchesTimelineBucket, toIsoDate } from './utils/dates';
+import {
+  BrowserNotifPermission,
+  collectDueReminders,
+  evaluateScheduledAlerts,
+  getNotificationPermission,
+  requestDeviceNotificationPermission,
+  sendDeviceNotification,
+} from './utils/notifications';
 import {
   createId,
   fetchSyncedJobs,
   loadActiveJobId,
   loadJobs,
+  loadNotificationSettings,
   loadThemeMode,
   pushSyncedJobs,
   saveActiveJobId,
   saveJobsLocal,
+  saveNotificationSettings,
   saveThemeMode,
 } from './utils/storage';
+
+interface BeforeInstallPromptEvent extends Event {
+  prompt: () => Promise<void>;
+  userChoice: Promise<{ outcome: 'accepted' | 'dismissed'; platform: string }>;
+}
 
 const INITIAL_FILTERS: FilterState = {
   search: '',
@@ -60,9 +89,39 @@ export function App() {
   const [showPeopleModal, setShowPeopleModal] = useState(false);
   const [editingTask, setEditingTask] = useState<TaskItem | null>(null);
   const [showTaskModal, setShowTaskModal] = useState(false);
-  const [reminderTask, setReminderTask] = useState<TaskItem | null>(null);
+  const [reminderTaskContext, setReminderTaskContext] = useState<{
+    job: Job;
+    task: TaskItem;
+  } | null>(null);
+
+  // PWA Install & Notifications state
+  const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null);
+  const [isInstalledStandalone, setIsInstalledStandalone] = useState<boolean>(() =>
+    typeof window !== 'undefined' &&
+    (window.matchMedia('(display-mode: standalone)').matches ||
+      (window.navigator as Navigator & { standalone?: boolean }).standalone === true)
+  );
+  const [notifSettings, setNotifSettings] = useState<NotificationSettings>(() =>
+    loadNotificationSettings()
+  );
+  const [notifPermission, setNotifPermission] = useState<BrowserNotifPermission>(() =>
+    getNotificationPermission()
+  );
+  const [showRemindersModal, setShowRemindersModal] = useState(false);
+  const [inAppAlerts, setInAppAlerts] = useState<InAppAlert[]>([]);
 
   const importFileRef = useRef<HTMLInputElement | null>(null);
+  const jobsRef = useRef<Job[]>(jobs);
+  const notifSettingsRef = useRef<NotificationSettings>(notifSettings);
+
+  useEffect(() => {
+    jobsRef.current = jobs;
+  }, [jobs]);
+
+  useEffect(() => {
+    notifSettingsRef.current = notifSettings;
+    saveNotificationSettings(notifSettings);
+  }, [notifSettings]);
 
   const commitJobs = useCallback((updater: Job[] | ((prev: Job[]) => Job[])) => {
     setJobs((prev) => {
@@ -71,6 +130,24 @@ export function App() {
       void pushSyncedJobs(next);
       return next;
     });
+  }, []);
+
+  // Capture browser PWA install prompt
+  useEffect(() => {
+    const onBeforeInstall = (e: Event) => {
+      e.preventDefault();
+      setInstallPrompt(e as BeforeInstallPromptEvent);
+    };
+    const onInstalled = () => {
+      setInstallPrompt(null);
+      setIsInstalledStandalone(true);
+    };
+    window.addEventListener('beforeinstallprompt', onBeforeInstall);
+    window.addEventListener('appinstalled', onInstalled);
+    return () => {
+      window.removeEventListener('beforeinstallprompt', onBeforeInstall);
+      window.removeEventListener('appinstalled', onInstalled);
+    };
   }, []);
 
   // Hydrate from shared local server file on load and tab focus (phone <-> PC sync)
@@ -100,6 +177,66 @@ export function App() {
       window.removeEventListener('focus', syncFromServer);
     };
   }, []);
+
+  // Scheduled notification & in-app reminder engine
+  const runReminderCheck = useCallback(async () => {
+    const currentJobs = jobsRef.current;
+    const currentSettings = notifSettingsRef.current;
+    if (currentJobs.length === 0 || !currentSettings.enabled) return;
+
+    const { taskAlerts, digestAlert, todayIso } = evaluateScheduledAlerts(
+      currentJobs,
+      currentSettings
+    );
+    if (taskAlerts.length === 0 && !digestAlert) return;
+
+    const newToasts: InAppAlert[] = [];
+
+    if (digestAlert) {
+      await sendDeviceNotification(digestAlert.title, digestAlert.body, digestAlert.id);
+      newToasts.push(digestAlert);
+      setNotifSettings((prev) => ({ ...prev, lastDigestDate: todayIso }));
+    }
+
+    if (taskAlerts.length > 0) {
+      for (const item of taskAlerts) {
+        await sendDeviceNotification(item.alert.title, item.alert.body, item.alert.id);
+        newToasts.push(item.alert);
+      }
+      const notifiedIds = new Set(taskAlerts.map((a) => a.taskId));
+      commitJobs((prev) =>
+        prev.map((job) => ({
+          ...job,
+          tasks: job.tasks.map((task) =>
+            notifiedIds.has(task.id) && task.reminder
+              ? { ...task, reminder: { ...task.reminder, lastNotifiedDate: todayIso } }
+              : task
+          ),
+        }))
+      );
+    }
+
+    if (newToasts.length > 0) {
+      setInAppAlerts((prev) => {
+        const existingIds = new Set(prev.map((p) => p.id));
+        const unique = newToasts.filter((a) => !existingIds.has(a.id));
+        return [...unique, ...prev].slice(0, 4);
+      });
+    }
+  }, [commitJobs]);
+
+  useEffect(() => {
+    const startupTimer = setTimeout(() => {
+      void runReminderCheck();
+    }, 1200);
+    const interval = setInterval(() => {
+      void runReminderCheck();
+    }, 30_000);
+    return () => {
+      clearTimeout(startupTimer);
+      clearInterval(interval);
+    };
+  }, [runReminderCheck, jobs.length]);
 
   useEffect(() => {
     saveActiveJobId(activeJobId);
@@ -149,6 +286,8 @@ export function App() {
     }
     return counts;
   }, [activeJob]);
+
+  const dueEntries = useMemo(() => collectDueReminders(jobs), [jobs]);
 
   const filteredTasks = useMemo(() => {
     if (!activeJob) return [];
@@ -214,6 +353,48 @@ export function App() {
   const updateActiveJob = (updater: (job: Job) => Job) => {
     if (!activeJob) return;
     commitJobs((prev) => prev.map((j) => (j.id === activeJob.id ? updater(j) : j)));
+  };
+
+  const handleInstallApp = async () => {
+    if (!installPrompt) return;
+    await installPrompt.prompt();
+    const choice = await installPrompt.userChoice;
+    if (choice.outcome === 'accepted') {
+      setInstallPrompt(null);
+    }
+  };
+
+  const handleRequestPermission = async () => {
+    const result = await requestDeviceNotificationPermission();
+    setNotifPermission(result);
+    if (result === 'granted') {
+      await sendDeviceNotification(
+        'FieldFlow Notifications Enabled',
+        'You will receive task reminder alerts on this device.',
+        'fieldflow-enabled'
+      );
+    }
+  };
+
+  const handleSendTestNotification = async () => {
+    const title = 'FieldFlow Reminder Test';
+    const body =
+      dueEntries.length > 0
+        ? `You have ${dueEntries.length} active or due reminder item(s) across your jobs.`
+        : 'Notifications are working! Task reminders will appear like this.';
+
+    const sentOs = await sendDeviceNotification(title, body, `test-${Date.now()}`);
+    if (!sentOs) {
+      setInAppAlerts((prev) => [
+        {
+          id: `test-${Date.now()}`,
+          title,
+          body,
+          urgency: 'info',
+        },
+        ...prev.slice(0, 3),
+      ]);
+    }
   };
 
   const handleSelectJob = (jobId: string) => {
@@ -391,6 +572,14 @@ export function App() {
     setFilters(INITIAL_FILTERS);
   };
 
+  const reminderAssignees = useMemo(() => {
+    if (!reminderTaskContext) return [];
+    const map = new Map(reminderTaskContext.job.people.map((p) => [p.id, p]));
+    return reminderTaskContext.task.personIds
+      .map((id) => map.get(id))
+      .filter((p): p is Person => Boolean(p));
+  }, [reminderTaskContext]);
+
   return (
     <div className="app-shell">
       <aside className="sidebar">
@@ -404,18 +593,43 @@ export function App() {
               <p className="brand-subtitle">Job & Task Scheduler</p>
             </div>
           </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            <button
+              type="button"
+              className="btn btn-icon btn-subtle"
+              style={{ position: 'relative' }}
+              onClick={() => setShowRemindersModal(true)}
+              title="Notification Reminders"
+              aria-label="Notification Reminders"
+            >
+              <BellRing size={15} />
+              {dueEntries.length > 0 && (
+                <span className="notif-dot">{dueEntries.length}</span>
+              )}
+            </button>
+            <button
+              type="button"
+              className="btn btn-icon btn-subtle"
+              onClick={() => setTheme((t) => (t === 'daylight' ? 'slate' : 'daylight'))}
+              title={
+                theme === 'daylight' ? 'Switch to Soft Slate Dark' : 'Switch to Calm Daylight'
+              }
+              aria-label="Toggle color theme"
+            >
+              {theme === 'daylight' ? <Moon size={15} /> : <Sun size={15} />}
+            </button>
+          </div>
+        </div>
+
+        {installPrompt && !isInstalledStandalone && (
           <button
             type="button"
-            className="btn btn-icon btn-subtle"
-            onClick={() => setTheme((t) => (t === 'daylight' ? 'slate' : 'daylight'))}
-            title={
-              theme === 'daylight' ? 'Switch to Soft Slate Dark' : 'Switch to Calm Daylight'
-            }
-            aria-label="Toggle color theme"
+            className="btn install-app-btn"
+            onClick={() => void handleInstallApp()}
           >
-            {theme === 'daylight' ? <Moon size={15} /> : <Sun size={15} />}
+            <Smartphone size={15} /> Install FieldFlow App
           </button>
-        </div>
+        )}
 
         <div>
           <div className="sidebar-section-header">
@@ -528,14 +742,22 @@ export function App() {
               Create a job, add your team members, and schedule your work. All changes are saved
               automatically for your next visit.
             </p>
-            <button
-              type="button"
-              className="btn btn-primary"
-              style={{ marginTop: 6 }}
-              onClick={() => setShowNewJobModal(true)}
-            >
-              <FolderPlus size={16} /> Create First Job
-            </button>
+            <div style={{ display: 'flex', gap: 10, marginTop: 6, flexWrap: 'wrap', justifyContent: 'center' }}>
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => setShowNewJobModal(true)}
+              >
+                <FolderPlus size={16} /> Create First Job
+              </button>
+              <button
+                type="button"
+                className="btn"
+                onClick={() => setShowRemindersModal(true)}
+              >
+                <BellRing size={16} /> Notification Settings
+              </button>
+            </div>
           </div>
         ) : (
           <>
@@ -551,6 +773,17 @@ export function App() {
               </div>
 
               <div className="header-actions">
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => setShowRemindersModal(true)}
+                >
+                  <BellRing size={15} />
+                  <span>Reminders</span>
+                  {dueEntries.length > 0 && (
+                    <span className="chip-count">{dueEntries.length}</span>
+                  )}
+                </button>
                 <button
                   type="button"
                   className="btn"
@@ -716,7 +949,9 @@ export function App() {
                   setShowTaskModal(true);
                 }}
                 onDeleteTask={handleDeleteTask}
-                onRemindTask={(task) => setReminderTask(task)}
+                onRemindTask={(task) =>
+                  setReminderTaskContext({ job: activeJob, task })
+                }
                 onFilterByPerson={(personId) =>
                   setFilters((f) => ({
                     ...f,
@@ -742,7 +977,9 @@ export function App() {
                   setEditingTask(task);
                   setShowTaskModal(true);
                 }}
-                onRemindTask={(task) => setReminderTask(task)}
+                onRemindTask={(task) =>
+                  setReminderTaskContext({ job: activeJob, task })
+                }
                 onAddSubTask={handleAddSubTask}
                 onToggleSubTask={handleToggleSubTask}
                 onDeleteSubTask={handleDeleteSubTask}
@@ -751,6 +988,47 @@ export function App() {
           </>
         )}
       </main>
+
+      {/* In-App Reminder Alerts Toast Stack */}
+      {inAppAlerts.length > 0 && (
+        <div className="toast-stack" role="status" aria-live="polite">
+          {inAppAlerts.map((alert) => (
+            <div key={alert.id} className={`toast-card toast-${alert.urgency}`}>
+              <div className="toast-content">
+                <div className="toast-title">
+                  <BellRing size={14} />
+                  <span>{alert.title}</span>
+                </div>
+                <div className="toast-body">{alert.body}</div>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                {alert.jobId && (
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-subtle"
+                    onClick={() => {
+                      handleSelectJob(alert.jobId!);
+                      setInAppAlerts((prev) => prev.filter((a) => a.id !== alert.id));
+                    }}
+                  >
+                    Open
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="btn btn-icon btn-sm btn-subtle"
+                  onClick={() =>
+                    setInAppAlerts((prev) => prev.filter((a) => a.id !== alert.id))
+                  }
+                  aria-label="Dismiss reminder"
+                >
+                  <X size={13} />
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
 
       {showNewJobModal && (
         <NewJobModal
@@ -784,14 +1062,31 @@ export function App() {
         />
       )}
 
-      {reminderTask && activeJob && (
+      {reminderTaskContext && (
         <ReminderPreviewModal
-          job={activeJob}
-          task={reminderTask}
-          assignees={reminderTask.personIds
-            .map((id) => peopleById.get(id))
-            .filter((p): p is Person => Boolean(p))}
-          onClose={() => setReminderTask(null)}
+          job={reminderTaskContext.job}
+          task={reminderTaskContext.task}
+          assignees={reminderAssignees}
+          onClose={() => setReminderTaskContext(null)}
+        />
+      )}
+
+      {showRemindersModal && (
+        <RemindersCenterModal
+          settings={notifSettings}
+          permission={notifPermission}
+          dueEntries={dueEntries}
+          onClose={() => setShowRemindersModal(false)}
+          onUpdateSettings={(patch) =>
+            setNotifSettings((prev) => ({ ...prev, ...patch }))
+          }
+          onRequestPermission={handleRequestPermission}
+          onSendTestNotification={handleSendTestNotification}
+          onSelectJob={handleSelectJob}
+          onRemindPerson={(jobId, task) => {
+            const job = jobs.find((j) => j.id === jobId);
+            if (job) setReminderTaskContext({ job, task });
+          }}
         />
       )}
     </div>

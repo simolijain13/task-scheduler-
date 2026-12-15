@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
-import { Calendar, Check, ListChecks, MapPin, Plus, Trash2, UserPlus, Users, X } from 'lucide-react';
-import { Job, SubTask, TaskItem, TaskStatus } from '../types';
+import { Bell, Calendar, Check, ListChecks, MapPin, Plus, Trash2, UserPlus, Users, X } from 'lucide-react';
+import { Job, SubTask, TaskItem, TaskReminder, TaskStatus } from '../types';
 import { addDaysIso, toIsoDate } from '../utils/dates';
 import { createId } from '../utils/storage';
 
@@ -31,6 +31,15 @@ export const TaskModal: React.FC<TaskModalProps> = ({
   const [status, setStatus] = useState<TaskStatus>(initialTask?.status ?? 'todo');
   const [subTasks, setSubTasks] = useState<SubTask[]>(initialTask?.subTasks ?? []);
   const [newSubTask, setNewSubTask] = useState('');
+  const [reminderEnabled, setReminderEnabled] = useState<boolean>(
+    initialTask?.reminder?.enabled ?? true
+  );
+  const [reminderDaysBefore, setReminderDaysBefore] = useState<number>(
+    initialTask?.reminder?.daysBefore ?? 0
+  );
+  const [reminderTime, setReminderTime] = useState<string>(
+    initialTask?.reminder?.time ?? '09:00'
+  );
 
   const togglePerson = (personId: string) => {
     setPersonIds((prev) =>
@@ -67,6 +76,12 @@ export const TaskModal: React.FC<TaskModalProps> = ({
     e.preventDefault();
     if (!work.trim()) return;
     const normalizedEnd = endDate && startDate && endDate < startDate ? startDate : endDate;
+    const reminder: TaskReminder = {
+      enabled: reminderEnabled,
+      daysBefore: reminderDaysBefore,
+      time: reminderTime || '09:00',
+      lastNotifiedDate: initialTask?.reminder?.lastNotifiedDate,
+    };
     onSave({
       id: initialTask?.id ?? createId('task'),
       work: work.trim(),
@@ -77,6 +92,7 @@ export const TaskModal: React.FC<TaskModalProps> = ({
       endDate: normalizedEnd,
       status,
       subTasks,
+      reminder,
       createdAt: initialTask?.createdAt ?? new Date().toISOString(),
     });
   };
@@ -314,6 +330,55 @@ export const TaskModal: React.FC<TaskModalProps> = ({
                     onChange={(e) => setEndDate(e.target.value)}
                   />
                 </div>
+              </div>
+            </div>
+
+            <div className="field-group">
+              <span className="field-label">
+                <Bell size={13} /> Notification Reminder
+              </span>
+              <div className="reminder-preview-box" style={{ padding: 12 }}>
+                <label className="checkbox-row">
+                  <input
+                    type="checkbox"
+                    checked={reminderEnabled}
+                    onChange={(e) => setReminderEnabled(e.target.checked)}
+                  />
+                  <span>Notify me when this task is due</span>
+                </label>
+
+                {reminderEnabled && (
+                  <div className="form-grid-2">
+                    <div className="field-group">
+                      <label className="field-label" htmlFor="task-rem-when">
+                        When
+                      </label>
+                      <select
+                        id="task-rem-when"
+                        className="select"
+                        value={reminderDaysBefore}
+                        onChange={(e) => setReminderDaysBefore(Number(e.target.value))}
+                      >
+                        <option value={0}>On due date</option>
+                        <option value={1}>1 day before due date</option>
+                        <option value={2}>2 days before due date</option>
+                        <option value={-1}>Daily until completed</option>
+                      </select>
+                    </div>
+                    <div className="field-group">
+                      <label className="field-label" htmlFor="task-rem-time">
+                        At Time
+                      </label>
+                      <input
+                        id="task-rem-time"
+                        type="time"
+                        className="input"
+                        value={reminderTime}
+                        onChange={(e) => setReminderTime(e.target.value)}
+                      />
+                    </div>
+                  </div>
+                )}
               </div>
             </div>
           </div>

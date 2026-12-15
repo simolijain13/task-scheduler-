@@ -6,6 +6,29 @@ export interface SubTask {
   done: boolean;
 }
 
+export interface TaskReminder {
+  enabled: boolean;
+  daysBefore: number; // 0 = due date, 1 = 1 day before, 2 = 2 days before, -1 = daily while active
+  time: string;       // HH:mm (e.g. "09:00")
+  lastNotifiedDate?: string; // YYYY-MM-DD
+}
+
+export interface NotificationSettings {
+  enabled: boolean;
+  dailyDigestEnabled: boolean;
+  dailyDigestTime: string; // HH:mm
+  lastDigestDate?: string; // YYYY-MM-DD
+}
+
+export interface InAppAlert {
+  id: string;
+  title: string;
+  body: string;
+  jobId?: string;
+  taskId?: string;
+  urgency: 'overdue' | 'today' | 'upcoming' | 'info';
+}
+
 export interface Person {
   id: string;
   name: string;
@@ -25,6 +48,7 @@ export interface TaskItem {
   endDate: string;   // YYYY-MM-DD
   status: TaskStatus;
   subTasks?: SubTask[];
+  reminder?: TaskReminder;
   createdAt: string;
 }
 

@@ -1,0 +1,25 @@
+{
+  "name": "FieldFlow — Job & Task Scheduler",
+  "short_name": "FieldFlow",
+  "description": "Job-isolated task scheduling with people, locations, timelines, sub-tasks, and notification reminders.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#f3f4f6",
+  "theme_color": "#27666e",
+  "icons": [
+    {
+      "src": "/icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}
