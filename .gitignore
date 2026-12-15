@@ -1,0 +1,17 @@
+# Dependencies
+node_modules/
+
+# Build output & TypeScript incremental cache
+dist/
+dist-ssr/
+*.tsbuildinfo
+
+# Local runtime task data (kept private per machine)
+data/
+
+# Logs & editor files
+*.log
+.DS_Store
+Thumbs.db
+.env
+.env.*
