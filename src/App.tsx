@@ -572,14 +572,6 @@ export function App() {
     setFilters(INITIAL_FILTERS);
   };
 
-  const reminderAssignees = useMemo(() => {
-    if (!reminderTaskContext) return [];
-    const map = new Map(reminderTaskContext.job.people.map((p) => [p.id, p]));
-    return reminderTaskContext.task.personIds
-      .map((id) => map.get(id))
-      .filter((p): p is Person => Boolean(p));
-  }, [reminderTaskContext]);
-
   return (
     <div className="app-shell">
       <aside className="sidebar">
@@ -1066,7 +1058,6 @@ export function App() {
         <ReminderPreviewModal
           job={reminderTaskContext.job}
           task={reminderTaskContext.task}
-          assignees={reminderAssignees}
           onClose={() => setReminderTaskContext(null)}
         />
       )}
